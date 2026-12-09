@@ -109,10 +109,7 @@ export interface StoreProfile {
   logoUrl?: string;
   slug?: string;
   abacatePayEnabled?: boolean;
-  abacatePayApiKey?: string;
-  abacatePayWorkerUrl?: string;
   asaasEnabled?: boolean;
-  asaasApiKey?: string;
   asaasEnvironment?: 'sandbox' | 'production';
   requireCatalogLogin?: boolean;
 }

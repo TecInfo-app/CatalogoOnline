@@ -102,6 +102,32 @@ export const loadStoreData = async (email: string, onlyPublic: boolean = false) 
               } else {
                 localStorage.setItem(`vitrine_pay_${normEmail}_${key}`, rawDataStr);
               }
+            } else if (key === 'store_profile') {
+              try {
+                const parsedProfile = JSON.parse(rawDataStr);
+                if (parsedProfile && typeof parsedProfile === 'object') {
+                  const hadSecrets = Boolean(
+                    parsedProfile.asaasApiKey ||
+                    parsedProfile.abacatePayApiKey ||
+                    parsedProfile.abacatePayWorkerUrl
+                  );
+                  delete parsedProfile.asaasApiKey;
+                  delete parsedProfile.abacatePayApiKey;
+                  delete parsedProfile.abacatePayWorkerUrl;
+                  const sanitizedStr = JSON.stringify(parsedProfile);
+                  localStorage.setItem(`vitrine_pay_${normEmail}_${key}`, sanitizedStr);
+                  // If the owner loads a profile that still had old exposed keys in Firestore, clean it remotely too
+                  if (hadSecrets && isOwner) {
+                    setDoc(docRef, { valueStr: sanitizedStr }).catch((e) =>
+                      console.error(`Firebase cleanup error for ${normEmail}:`, e)
+                    );
+                  }
+                } else {
+                  localStorage.setItem(`vitrine_pay_${normEmail}_${key}`, rawDataStr);
+                }
+              } catch {
+                localStorage.setItem(`vitrine_pay_${normEmail}_${key}`, rawDataStr);
+              }
             } else {
               localStorage.setItem(`vitrine_pay_${normEmail}_${key}`, rawDataStr);
             }
@@ -406,17 +432,24 @@ export const patchLocalStorage = () => {
 
           try {
             const parsed = JSON.parse(value);
+            let valueToSync = value;
+            if (knownKey === 'store_profile' && parsed && typeof parsed === 'object') {
+              delete (parsed as any).asaasApiKey;
+              delete (parsed as any).abacatePayApiKey;
+              delete (parsed as any).abacatePayWorkerUrl;
+              valueToSync = JSON.stringify(parsed);
+            }
             const docRef = doc(db, 'users', email, 'data', knownKey);
             const MAX_DOC_SIZE = 900000;
-            if (value.length > MAX_DOC_SIZE) {
-              const numChunks = Math.ceil(value.length / MAX_DOC_SIZE);
+            if (valueToSync.length > MAX_DOC_SIZE) {
+              const numChunks = Math.ceil(valueToSync.length / MAX_DOC_SIZE);
               setDoc(docRef, { isChunked: true, numChunks }).catch(e => console.error(`Firebase sync error for ${email}:`, e));
               for (let i = 0; i < numChunks; i++) {
                 const chunkRef = doc(db, 'users', email, 'data', `${knownKey}_chunk_${i}`);
-                setDoc(chunkRef, { chunk: value.slice(i * MAX_DOC_SIZE, (i + 1) * MAX_DOC_SIZE) }).catch(e => console.error(`Firebase sync chunk error for ${email}:`, e));
+                setDoc(chunkRef, { chunk: valueToSync.slice(i * MAX_DOC_SIZE, (i + 1) * MAX_DOC_SIZE) }).catch(e => console.error(`Firebase sync chunk error for ${email}:`, e));
               }
             } else {
-              setDoc(docRef, { valueStr: value }).catch(e => console.error(`Firebase sync error for ${email}:`, e));
+              setDoc(docRef, { valueStr: valueToSync }).catch(e => console.error(`Firebase sync error for ${email}:`, e));
             }
 
             // Sync slug if this is store_profile

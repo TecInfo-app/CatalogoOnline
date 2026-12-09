@@ -23,6 +23,7 @@ import { Seller } from './types';
 import { auth } from './lib/firebase';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { loadStoreData, startRealTimeSync, getEmailBySlug } from './lib/firebase-sync';
+import { clearSellerBackendToken } from './lib/backend-api';
 
 export default function App() {
   const [userEmail, setUserEmail] = useState<string | null>(null);
@@ -224,6 +225,7 @@ export default function App() {
 
   const handleLogout = async () => {
     try {
+      clearSellerBackendToken();
       localStorage.removeItem('vitrine_pay_seller_session');
       setActiveSeller(null);
       cleanAdminUrl();

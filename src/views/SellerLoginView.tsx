@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Mail, Phone, ArrowLeft, ShieldAlert, KeyRound, ArrowRight } from 'lucide-react';
 import { getSellers, getStoreProfile } from '../lib/store';
 import { getEmailBySlug, loadStoreData } from '../lib/firebase-sync';
+import { ensureSellerBackendToken } from '../lib/backend-api';
 import { Seller } from '../types';
 import logoImg from '../assets/shop-logo.png';
 
@@ -83,7 +84,8 @@ export function SellerLoginView({ ownerId, onLoginSuccess, onBackToOwnerLogin }:
           ownerEmail: actualOwnerEmail,
           sellerId: matchedSeller.id
         }));
-        
+
+        await ensureSellerBackendToken(actualOwnerEmail, matchedSeller);
         onLoginSuccess(actualOwnerEmail, matchedSeller);
       } else {
         setErrorMsg('Vendedor não cadastrado ou celular incorreto para este estabelecimento.');

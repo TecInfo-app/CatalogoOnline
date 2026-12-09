@@ -3,18 +3,7 @@ import { Order, Product, Client, PaymentSplit } from '../../types';
 import { Building2, Package, Info, Search, Plus, List, Edit2, Send, Check, UserSquare2, X, Printer, ArrowDown, ArrowUp, Trash2, DollarSign, CheckCircle2, Split, Layers } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { getClients, getProducts, getStoreProfile, getSellers } from '../../lib/store';
-
-const getInstallmentDate = (baseDate: string, index: number, frequency: 'semanal' | 'quinzenal' | 'mensal') => {
-  const d = new Date(baseDate + 'T12:00:00');
-  if (frequency === 'semanal') {
-    d.setDate(d.getDate() + (index * 7));
-  } else if (frequency === 'quinzenal') {
-    d.setDate(d.getDate() + (index * 14));
-  } else {
-    d.setMonth(d.getMonth() + index);
-  }
-  return d.toISOString().split('T')[0];
-};
+import { BACKEND_WORKER_URL, getAsaasEnvSlug, getBackendAuthHeaders } from '../../lib/backend-api';
 
 interface OrderFormProps {
   userEmail: string;
@@ -546,191 +535,53 @@ export function OrderForm({ userEmail, orderToEdit, onSave, onCancel, onNavigate
 
     if (hasBoletoInSplits) {
       setIsGeneratingAsaas(true);
-      setAsaasStatusMsg(storeProfile.asaasEnabled ? "Conectando ao Asaas..." : "Iniciando simulação do Asaas...");
+      setAsaasStatusMsg(storeProfile.asaasEnabled ? "Conectando ao servidor seguro..." : "Iniciando simulação do Asaas...");
 
       try {
         const cleanCpfCnpj = selectedClient.cnpj ? selectedClient.cnpj.replace(/\D/g, '') : '';
         const valueToBill = boletoSplitAmount;
-        
-        if (storeProfile.asaasEnabled && storeProfile.asaasApiKey) {
-          const workerUrl = 'https://vercos.iranildo-jobs.workers.dev';
-          const pathPrefix = storeProfile.asaasEnvironment === 'production' 
-            ? '/asaas-production'
-            : '/asaas-sandbox';
 
-          const baseUrl = `${workerUrl}${pathPrefix}`;
+        if (storeProfile.asaasEnabled) {
+          const envSlug = getAsaasEnvSlug(storeProfile.asaasEnvironment);
+          const headers = await getBackendAuthHeaders(userEmail);
 
-          setAsaasStatusMsg("Verificando cadastro de cliente no Asaas...");
-          let customerId = '';
-
-          // 1. Search customer by CPF/CNPJ
-          if (cleanCpfCnpj) {
-            try {
-              const searchRes = await fetch(`${baseUrl}/customers?cpfCnpj=${cleanCpfCnpj}`, {
-                method: 'GET',
-                headers: {
-                  'access_token': storeProfile.asaasApiKey,
-                  'Content-Type': 'application/json'
-                }
-              });
-              if (searchRes.ok) {
-                const searchData = await searchRes.json();
-                if (searchData.data && searchData.data.length > 0) {
-                  customerId = searchData.data[0].id;
-                }
-              }
-            } catch (e) {
-              console.warn("Error searching customer", e);
-            }
-          }
-
-          // 2. Create customer if not found
-          if (!customerId) {
-            setAsaasStatusMsg("Cadastrando novo cliente no Asaas...");
-            const safeEmail = selectedClient.email || `${selectedClient.name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "")}@exemplo.com`;
-            const customerPayload = {
-              name: selectedClient.name,
-              cpfCnpj: cleanCpfCnpj || undefined,
-              email: safeEmail,
-              phone: selectedClient.phones?.[0] || undefined
-            };
-
-            const createCustRes = await fetch(`${baseUrl}/customers`, {
-              method: 'POST',
-              headers: {
-                'access_token': storeProfile.asaasApiKey,
-                'Content-Type': 'application/json'
+          setAsaasStatusMsg(`Gerando cobrança segura (${installments}x) via backend...`);
+          const chargeRes = await fetch(`${BACKEND_WORKER_URL}/api/asaas/${envSlug}/charges`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              client: {
+                name: selectedClient.name,
+                cpfCnpj: cleanCpfCnpj,
+                email: selectedClient.email || '',
+                phone: selectedClient.phones?.[0] || ''
               },
-              body: JSON.stringify(customerPayload)
-            });
+              orderNumber,
+              value: valueToBill,
+              dueDate,
+              installments,
+              billingFrequency
+            })
+          });
 
-            if (createCustRes.ok) {
-              const custData = await createCustRes.json();
-              customerId = custData.id;
-            } else {
-              throw new Error('Falha ao criar cliente no Asaas. Por favor, verifique se o CPF/CNPJ está correto.');
+          const chargeData = await chargeRes.json().catch(() => ({}));
+          if (!chargeRes.ok) {
+            if (chargeRes.status === 404) {
+              throw new Error('Backend Cloudflare Worker ainda não atualizado com a rota /api/asaas.');
             }
+            throw new Error(chargeData?.error || `Erro ao gerar cobrança no Asaas (${chargeRes.status})`);
           }
-
-          // 3. Create payment (installment or single)
-          let payData: any = {};
-          if (installments > 1) {
-            if (billingFrequency === 'mensal') {
-              setAsaasStatusMsg(`Emitindo cobrança parcelada (${installments}x mensal) no Asaas...`);
-              const paymentPayload: any = {
-                customer: customerId,
-                billingType: 'BOLETO',
-                dueDate: dueDate,
-                description: `Pedido #${orderNumber || 'Auto'}`,
-                externalReference: orderNumber,
-                installmentCount: installments,
-                totalValue: valueToBill
-              };
-
-              const createPayRes = await fetch(`${baseUrl}/payments`, {
-                method: 'POST',
-                headers: {
-                  'access_token': storeProfile.asaasApiKey,
-                  'Content-Type': 'application/json'
-                },
-                body: JSON.stringify(paymentPayload)
-              });
-
-              if (!createPayRes.ok) {
-                const errorData = await createPayRes.json().catch(() => ({}));
-                const errorMsg = errorData.errors?.[0]?.description || 'Erro ao gerar cobrança no Asaas';
-                throw new Error(errorMsg);
-              }
-
-              payData = await createPayRes.json();
-            } else {
-              // Create individual payments for custom frequencies (weekly/biweekly)
-              setAsaasStatusMsg(`Emitindo cobrança parcelada (${installments}x ${billingFrequency}) no Asaas...`);
-              const paymentIds: string[] = [];
-              let invoiceUrl = '';
-              for (let i = 0; i < installments; i++) {
-                const installmentDueDate = getInstallmentDate(dueDate, i, billingFrequency);
-                const paymentPayload: any = {
-                  customer: customerId,
-                  billingType: 'BOLETO',
-                  dueDate: installmentDueDate,
-                  value: parseFloat((valueToBill / installments).toFixed(2)),
-                  description: `Pedido #${orderNumber || 'Auto'} (Parcela ${i + 1}/${installments})`,
-                  externalReference: `${orderNumber}_${i + 1}`
-                };
-
-                setAsaasStatusMsg(`Gerando parcela ${i + 1} de ${installments} (${billingFrequency}) no Asaas...`);
-                const createPayRes = await fetch(`${baseUrl}/payments`, {
-                  method: 'POST',
-                  headers: {
-                    'access_token': storeProfile.asaasApiKey,
-                    'Content-Type': 'application/json'
-                  },
-                  body: JSON.stringify(paymentPayload)
-                });
-
-                if (!createPayRes.ok) {
-                  const errorData = await createPayRes.json().catch(() => ({}));
-                  const errorMsg = errorData.errors?.[0]?.description || `Erro ao gerar parcela ${i + 1} no Asaas`;
-                  throw new Error(errorMsg);
-                }
-
-                const itemPayData = await createPayRes.json();
-                paymentIds.push(itemPayData.id);
-                if (i === 0) {
-                  invoiceUrl = itemPayData.invoiceUrl || itemPayData.bankSlipUrl;
-                }
-              }
-
-              payData = {
-                id: paymentIds[0],
-                paymentIds: paymentIds,
-                invoiceUrl: invoiceUrl
-              };
-            }
-          } else {
-            setAsaasStatusMsg('Emitindo cobrança de parcela única no Asaas...');
-            const paymentPayload: any = {
-              customer: customerId,
-              billingType: 'BOLETO',
-              dueDate: dueDate,
-              description: `Pedido #${orderNumber || 'Auto'}`,
-              externalReference: orderNumber,
-              value: valueToBill
-            };
-
-            const createPayRes = await fetch(`${baseUrl}/payments`, {
-              method: 'POST',
-              headers: {
-                'access_token': storeProfile.asaasApiKey,
-                'Content-Type': 'application/json'
-              },
-              body: JSON.stringify(paymentPayload)
-            });
-
-            if (!createPayRes.ok) {
-              const errorData = await createPayRes.json().catch(() => ({}));
-              const errorMsg = errorData.errors?.[0]?.description || 'Erro ao gerar cobrança no Asaas';
-              throw new Error(errorMsg);
-            }
-
-            payData = await createPayRes.json();
-          }
-
-          const allPaymentIds: string[] = Array.isArray(payData.paymentIds)
-            ? payData.paymentIds
-            : (payData.id ? [payData.id] : []);
 
           asaasData = {
             dueDate: dueDate,
             installments: installments,
-            asaasPaymentId: payData.installment || payData.id || '',
-            asaasInstallmentId: payData.installment || undefined,
-            asaasPaymentIds: allPaymentIds.length > 0 ? allPaymentIds : undefined,
-            asaasUrl: payData.invoiceUrl || payData.bankSlipUrl || `https://sandbox.asaas.com/simulado/fatura?id=${payData.id}`,
+            asaasPaymentId: chargeData.asaasPaymentId || '',
+            asaasInstallmentId: chargeData.asaasInstallmentId || undefined,
+            asaasPaymentIds: Array.isArray(chargeData.asaasPaymentIds) ? chargeData.asaasPaymentIds : undefined,
+            asaasUrl: chargeData.asaasUrl || `https://sandbox.asaas.com/simulado/fatura?id=${chargeData.asaasPaymentId || ''}`,
             asaasStatus: 'PENDING'
           };
-          
+
           setAsaasStatusMsg("Cobrança gerada com sucesso!");
         } else {
           // Simulated Asaas response
@@ -748,8 +599,8 @@ export function OrderForm({ userEmail, orderToEdit, onSave, onCancel, onNavigate
         }
       } catch (err: any) {
         console.error("Asaas Payment Generation failed", err);
-        alert(`Não foi possível gerar a cobrança no Asaas de forma real devido a restrições de rede/CORS ou dados de cliente inválidos.\n\nDetalhe do erro: ${err.message || 'Sem conexão com Asaas'}\n\nO pedido será salvo normalmente com faturamento simulado para visualização.`);
-        
+        alert(`Não foi possível gerar a cobrança real no Asaas pelo servidor.\n\nDetalhe: ${err.message || 'Sem conexão com o backend'}\n\nO pedido será salvo normalmente com faturamento simulado para visualização.`);
+
         asaasData = {
           dueDate: dueDate,
           installments: installments,

@@ -5,6 +5,7 @@ import { Product, Order, Client, Coupon } from '../types';
 import { cn, getItemUnitPrice } from '../lib/utils';
 import { AbacatePayCheckoutView } from './AbacatePayCheckoutView';
 import { loadStoreData } from '../lib/firebase-sync';
+import { BACKEND_WORKER_URL, getAsaasEnvSlug } from '../lib/backend-api';
 
 interface CustomerCatalogViewProps {
   sellerEmail: string;
@@ -185,69 +186,25 @@ export function CustomerCatalogView({ sellerEmail }: CustomerCatalogViewProps) {
   }, [sellerEmail]);
 
   const fetchAsaasPayments = async () => {
-    if (!loggedInClient || !storeProfile.asaasEnabled || !storeProfile.asaasApiKey) return;
+    if (!loggedInClient || !storeProfile.asaasEnabled) return;
     setIsLoadingAsaasPayments(true);
     try {
-      const workerUrl = 'https://vercos.iranildo-jobs.workers.dev';
-      const pathPrefix = storeProfile.asaasEnvironment === 'production' 
-        ? '/asaas-production'
-        : '/asaas-sandbox';
-      const baseUrl = `${workerUrl}${pathPrefix}`;
+      const envSlug = getAsaasEnvSlug(storeProfile.asaasEnvironment);
+      const res = await fetch(`${BACKEND_WORKER_URL}/api/asaas/${envSlug}/portal/invoices`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          storeEmail: sellerEmail,
+          clientId: loggedInClient.id,
+          clientPhone: loggedInClient.phones?.[0] || '',
+          clientCnpj: loggedInClient.cnpj || ''
+        })
+      });
 
-      let asaasCustomerId = '';
-      const cleanCpfCnpj = loggedInClient.cnpj ? loggedInClient.cnpj.replace(/\D/g, '') : '';
-
-      // 1. Search by CPF/CNPJ
-      if (cleanCpfCnpj) {
-        const searchRes = await fetch(`${baseUrl}/customers?cpfCnpj=${cleanCpfCnpj}`, {
-          method: 'GET',
-          headers: {
-            'access_token': storeProfile.asaasApiKey,
-            'Content-Type': 'application/json'
-          }
-        });
-        if (searchRes.ok) {
-          const searchData = await searchRes.json();
-          if (searchData.data && searchData.data.length > 0) {
-            asaasCustomerId = searchData.data[0].id;
-          }
-        }
-      }
-
-      // 2. Fallback search by email/name
-      if (!asaasCustomerId) {
-        const nameQuery = encodeURIComponent(loggedInClient.name);
-        const searchRes = await fetch(`${baseUrl}/customers?name=${nameQuery}`, {
-          method: 'GET',
-          headers: {
-            'access_token': storeProfile.asaasApiKey,
-            'Content-Type': 'application/json'
-          }
-        });
-        if (searchRes.ok) {
-          const searchData = await searchRes.json();
-          if (searchData.data && searchData.data.length > 0) {
-            asaasCustomerId = searchData.data[0].id;
-          }
-        }
-      }
-
-      // 3. Fetch payments if found
-      if (asaasCustomerId) {
-        const payRes = await fetch(`${baseUrl}/payments?customer=${asaasCustomerId}&limit=50`, {
-          method: 'GET',
-          headers: {
-            'access_token': storeProfile.asaasApiKey,
-            'Content-Type': 'application/json'
-          }
-        });
-        if (payRes.ok) {
-          const payData = await payRes.json();
-          if (payData.data) {
-            // Sort by due date (vencimento)
-            const sorted = payData.data.sort((a: any, b: any) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime());
-            setAsaasPayments(sorted);
-          }
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.payments)) {
+          setAsaasPayments(data.payments);
         }
       }
     } catch (err) {
@@ -258,20 +215,21 @@ export function CustomerCatalogView({ sellerEmail }: CustomerCatalogViewProps) {
   };
 
   const handleCopyPix = async (paymentId: string) => {
+    if (!loggedInClient) return;
     setIsFetchingAction(`pix-${paymentId}`);
     try {
-      const workerUrl = 'https://vercos.iranildo-jobs.workers.dev';
-      const pathPrefix = storeProfile.asaasEnvironment === 'production' 
-        ? '/asaas-production'
-        : '/asaas-sandbox';
-      const baseUrl = `${workerUrl}${pathPrefix}`;
-
-      const res = await fetch(`${baseUrl}/payments/${paymentId}/pixQrCode`, {
-        method: 'GET',
-        headers: {
-          'access_token': storeProfile.asaasApiKey || '',
-          'Content-Type': 'application/json'
-        }
+      const envSlug = getAsaasEnvSlug(storeProfile.asaasEnvironment);
+      const res = await fetch(`${BACKEND_WORKER_URL}/api/asaas/${envSlug}/portal/payment-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          storeEmail: sellerEmail,
+          clientId: loggedInClient.id,
+          clientPhone: loggedInClient.phones?.[0] || '',
+          clientCnpj: loggedInClient.cnpj || '',
+          paymentId,
+          codeType: 'pix'
+        })
       });
       if (res.ok) {
         const data = await res.json();
@@ -294,20 +252,21 @@ export function CustomerCatalogView({ sellerEmail }: CustomerCatalogViewProps) {
   };
 
   const handleCopyBarcode = async (paymentId: string) => {
+    if (!loggedInClient) return;
     setIsFetchingAction(`barcode-${paymentId}`);
     try {
-      const workerUrl = 'https://vercos.iranildo-jobs.workers.dev';
-      const pathPrefix = storeProfile.asaasEnvironment === 'production' 
-        ? '/asaas-production'
-        : '/asaas-sandbox';
-      const baseUrl = `${workerUrl}${pathPrefix}`;
-
-      const res = await fetch(`${baseUrl}/payments/${paymentId}/identificationField`, {
-        method: 'GET',
-        headers: {
-          'access_token': storeProfile.asaasApiKey || '',
-          'Content-Type': 'application/json'
-        }
+      const envSlug = getAsaasEnvSlug(storeProfile.asaasEnvironment);
+      const res = await fetch(`${BACKEND_WORKER_URL}/api/asaas/${envSlug}/portal/payment-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          storeEmail: sellerEmail,
+          clientId: loggedInClient.id,
+          clientPhone: loggedInClient.phones?.[0] || '',
+          clientCnpj: loggedInClient.cnpj || '',
+          paymentId,
+          codeType: 'barcode'
+        })
       });
       if (res.ok) {
         const data = await res.json();
@@ -610,7 +569,7 @@ export function CustomerCatalogView({ sellerEmail }: CustomerCatalogViewProps) {
   };
 
   const handleFinalCheckoutInitiation = (finalName: string, finalPhone: string, finalCnpjCpf: string, finalBirthday: string) => {
-    if (storeProfile.abacatePayEnabled && storeProfile.abacatePayApiKey) {
+    if (storeProfile.abacatePayEnabled) {
       setConfirmName(finalName);
       setConfirmPhone(finalPhone);
       setConfirmCnpjCpf(finalCnpjCpf);
@@ -2736,84 +2695,28 @@ export function CustomerCatalogView({ sellerEmail }: CustomerCatalogViewProps) {
                       };
                       localStorage.setItem(`abacatepay_session_${orderNum}`, JSON.stringify(checkoutSession));
 
-                      // Try to call the real AbacatePay API to create a checkout (fails gracefully to simulated sandbox)
+                      // Try to call backend AbacatePay checkout route (fails gracefully to simulated sandbox)
                       const tryCreateRealCheckout = async () => {
                         try {
-                          const baseUrl = 'https://vercos.iranildo-jobs.workers.dev';
-                          
-                          // Tenta V2 primeiro
-                          let isV2 = true;
-                          let prodRes = await fetch(`${baseUrl}/v2/products/create`, {
+                          const returnUrl = window.location.origin + window.location.pathname + `?view=catalog&seller=${storeProfile.slug || sellerEmail}&pay=success&orderId=${orderNum}`;
+                          const res = await fetch(`${BACKEND_WORKER_URL}/api/abacatepay/checkout`, {
                             method: 'POST',
-                            headers: {
-                              'Authorization': `Bearer ${storeProfile.abacatePayApiKey}`,
-                              'Content-Type': 'application/json'
-                            },
+                            headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({
-                              externalId: orderNum,
-                              name: `Pedido #${orderNum}`,
-                              price: Math.round(cartTotal * 100),
-                              currency: 'BRL',
-                              description: `Compra de ${confirmName}`
+                              storeEmail: sellerEmail,
+                              orderNum,
+                              priceCents: Math.round(cartTotal * 100),
+                              customerName: confirmName,
+                              returnUrl,
+                              completionUrl: returnUrl
                             })
                           });
-
-                          if (!prodRes.ok) {
-                            isV2 = false;
-                          }
-
-                          if (isV2) {
-                            if (!prodRes.ok) throw new Error('Failed v2 product creation');
-                            const prodData = await prodRes.json();
-                            const productId = prodData?.data?.id || prodData?.id;
-                            
-                            if (productId) {
-                              const checkoutRes = await fetch(`${baseUrl}/v2/checkouts/create`, {
-                                method: 'POST',
-                                headers: {
-                                  'Authorization': `Bearer ${storeProfile.abacatePayApiKey}`,
-                                  'Content-Type': 'application/json'
-                                },
-                                body: JSON.stringify({
-                                  items: [{ id: productId, quantity: 1 }],
-                                  returnUrl: window.location.origin + window.location.pathname + `?view=catalog&seller=${storeProfile.slug || sellerEmail}&pay=success&orderId=${orderNum}`,
-                                  completionUrl: window.location.origin + window.location.pathname + `?view=catalog&seller=${storeProfile.slug || sellerEmail}&pay=success&orderId=${orderNum}`,
-                                })
-                              });
-                              const checkoutData = await checkoutRes.json();
-                              const checkoutUrl = checkoutData?.data?.url || checkoutData?.url;
-                              if (checkoutUrl) return checkoutUrl;
-                            }
-                          } else {
-                            // Fallback para V1
-                            const checkoutRes = await fetch(`${baseUrl}/v1/billing/create`, {
-                              method: 'POST',
-                              headers: {
-                                'Authorization': `Bearer ${storeProfile.abacatePayApiKey}`,
-                                'Content-Type': 'application/json'
-                              },
-                              body: JSON.stringify({
-                                frequency: 'ONE_TIME',
-                                methods: ['PIX'],
-                                products: [{
-                                  externalId: orderNum,
-                                  name: `Pedido #${orderNum}`,
-                                  quantity: 1,
-                                  price: Math.round(cartTotal * 100),
-                                  description: `Compra de ${confirmName}`
-                                }],
-                                returnUrl: window.location.origin + window.location.pathname + `?view=catalog&seller=${storeProfile.slug || sellerEmail}&pay=success&orderId=${orderNum}`,
-                                completionUrl: window.location.origin + window.location.pathname + `?view=catalog&seller=${storeProfile.slug || sellerEmail}&pay=success&orderId=${orderNum}`,
-                              })
-                            });
-                            const checkoutData = await checkoutRes.json();
-                            const checkoutUrl = checkoutData?.data?.url || checkoutData?.url;
-                            if (checkoutUrl) {
-                              return checkoutUrl;
-                            }
+                          if (res.ok) {
+                            const data = await res.json();
+                            if (data?.url) return data.url;
                           }
                         } catch (err) {
-                          console.log('Skipping real checkout redirection (likely CORS or Sandbox API Key): ', err);
+                          console.log('Skipping real checkout redirection: ', err);
                         }
                         return null;
                       };

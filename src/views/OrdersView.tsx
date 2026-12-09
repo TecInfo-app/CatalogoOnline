@@ -3,6 +3,7 @@ import { getOrders, addOrder, updateOrder, deleteOrder, getStoreProfile, getClie
 import { Order, Seller } from '../types';
 import { OrderList } from '../components/orders/OrderList';
 import { OrderForm } from '../components/orders/OrderForm';
+import { BACKEND_WORKER_URL, getAsaasEnvSlug, getBackendAuthHeaders } from '../lib/backend-api';
 
 type ViewState = 'list' | 'create';
 
@@ -78,236 +79,55 @@ export function OrdersView({ userEmail, onNavigate, activeSeller }: { userEmail:
     }
 
     const profile = getStoreProfile(userEmail);
-    if (!profile.asaasApiKey) {
+    const hasRealAsaasReference =
+      Boolean(order.asaasPaymentId && !order.asaasPaymentId.startsWith('sim_')) ||
+      Boolean(order.asaasInstallmentId && !order.asaasInstallmentId.startsWith('sim_')) ||
+      Boolean(order.asaasPaymentIds && order.asaasPaymentIds.some(id => !id.startsWith('sim_')));
+
+    if (!profile.asaasEnabled && !hasRealAsaasReference) {
       return { ok: true };
     }
 
-    const workerUrl = 'https://vercos.iranildo-jobs.workers.dev';
-    const pathPrefix = profile.asaasEnvironment === 'production'
-      ? '/asaas-production'
-      : '/asaas-sandbox';
-    const baseUrl = `${workerUrl}${pathPrefix}`;
-
-    const headers = {
-      'access_token': profile.asaasApiKey,
-      'Content-Type': 'application/json'
-    };
-
     try {
-      const installmentIdsToDelete = new Set<string>();
-      const paymentIdsToDelete = new Set<string>();
-      let discoveredCustomerId = '';
+      const envSlug = getAsaasEnvSlug(profile.asaasEnvironment);
+      const headers = await getBackendAuthHeaders(userEmail);
 
-      if (order.asaasInstallmentId && !order.asaasInstallmentId.startsWith('sim_')) {
-        installmentIdsToDelete.add(order.asaasInstallmentId);
-      }
+      const allClients = getClients(userEmail);
+      const matchedClient = allClients.find(
+        c => (order.clientId && c.id === order.clientId) || c.name === order.clientName
+      );
+      const clientCnpj = matchedClient?.cnpj?.replace(/\D/g, '') || '';
 
-      if (order.asaasPaymentIds && order.asaasPaymentIds.length > 0) {
-        order.asaasPaymentIds.forEach(id => {
-          if (id && !id.startsWith('sim_')) {
-            if (id.startsWith('ins_')) {
-              installmentIdsToDelete.add(id);
-            } else {
-              paymentIdsToDelete.add(id);
-            }
-          }
-        });
-      }
+      const res = await fetch(`${BACKEND_WORKER_URL}/api/asaas/${envSlug}/orders/cancel-billing`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          orderNumber: order.orderNumber,
+          clientCnpj,
+          asaasPaymentId: order.asaasPaymentId,
+          asaasInstallmentId: order.asaasInstallmentId,
+          asaasPaymentIds: order.asaasPaymentIds
+        })
+      });
 
-      if (order.asaasPaymentId && !order.asaasPaymentId.startsWith('sim_')) {
-        const mainId = order.asaasPaymentId;
-        if (mainId.startsWith('ins_')) {
-          installmentIdsToDelete.add(mainId);
-        } else if (mainId.startsWith('pay_')) {
-          paymentIdsToDelete.add(mainId);
-          try {
-            const getRes = await fetch(`${baseUrl}/payments/${mainId}`, { method: 'GET', headers });
-            if (getRes.ok) {
-              const payDetails = await getRes.json();
-              if (payDetails.installment) {
-                installmentIdsToDelete.add(payDetails.installment);
-              }
-              if (payDetails.customer) {
-                discoveredCustomerId = payDetails.customer;
-              }
-            }
-          } catch (e) {
-            console.warn('Could not inspect payment details before deletion:', e);
-          }
-        } else {
-          // Non-prefixed ID (can be an installment UUID/numeric ID or payment ID)
-          installmentIdsToDelete.add(mainId);
-          paymentIdsToDelete.add(mainId);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 404) {
+          return {
+            ok: false,
+            error: 'O Cloudflare Worker ainda está na versão anterior. Atualize o worker.js para cancelar cobranças com segurança.'
+          };
         }
-      }
-
-      // Search by externalReference in case order had multiple weekly/biweekly charges or missing IDs
-      if (order.orderNumber) {
-        try {
-          const refRes = await fetch(
-            `${baseUrl}/payments?externalReference=${encodeURIComponent(order.orderNumber)}&limit=100`,
-            { method: 'GET', headers }
-          );
-          if (refRes.ok) {
-            const refData = await refRes.json();
-            if (Array.isArray(refData.data)) {
-              for (const p of refData.data) {
-                if (p.status === 'PENDING' || p.status === 'OVERDUE') {
-                  if (p.installment) installmentIdsToDelete.add(p.installment);
-                  paymentIdsToDelete.add(p.id);
-                }
-                if (p.customer && !discoveredCustomerId) {
-                  discoveredCustomerId = p.customer;
-                }
-              }
-            }
-          }
-        } catch (e) {
-          console.warn('Error querying Asaas by externalReference:', e);
-        }
-      }
-
-      // If we still don't have customer ID, look up client CPF/CNPJ to find all open charges for this order
-      if (!discoveredCustomerId) {
-        try {
-          const allClients = getClients(userEmail);
-          const matchedClient = allClients.find(
-            c => (order.clientId && c.id === order.clientId) || c.name === order.clientName
-          );
-          const cleanCnpj = matchedClient?.cnpj?.replace(/\D/g, '') || '';
-          if (cleanCnpj) {
-            const custRes = await fetch(`${baseUrl}/customers?cpfCnpj=${cleanCnpj}`, { method: 'GET', headers });
-            if (custRes.ok) {
-              const custData = await custRes.json();
-              if (custData.data && custData.data.length > 0) {
-                discoveredCustomerId = custData.data[0].id;
-              }
-            }
-          }
-        } catch (e) {
-          console.warn('Error looking up customer in Asaas:', e);
-        }
-      }
-
-      // Search customer payments matching this order number (catches weekly/biweekly _1, _2, ... or description match)
-      if (discoveredCustomerId && order.orderNumber) {
-        try {
-          const custPaysRes = await fetch(
-            `${baseUrl}/payments?customer=${discoveredCustomerId}&limit=100`,
-            { method: 'GET', headers }
-          );
-          if (custPaysRes.ok) {
-            const custPaysData = await custPaysRes.json();
-            if (Array.isArray(custPaysData.data)) {
-              for (const p of custPaysData.data) {
-                if (p.deleted) continue;
-                const isThisOrder =
-                  p.externalReference === order.orderNumber ||
-                  (typeof p.externalReference === 'string' && p.externalReference.startsWith(`${order.orderNumber}_`)) ||
-                  (typeof p.description === 'string' && p.description.includes(`Pedido #${order.orderNumber}`));
-
-                if (isThisOrder && (p.status === 'PENDING' || p.status === 'OVERDUE')) {
-                  if (p.installment) installmentIdsToDelete.add(p.installment);
-                  paymentIdsToDelete.add(p.id);
-                }
-              }
-            }
-          }
-        } catch (e) {
-          console.warn('Error querying customer payments in Asaas:', e);
-        }
-      }
-
-      if (installmentIdsToDelete.size === 0 && paymentIdsToDelete.size === 0) {
-        return { ok: true };
-      }
-
-      let deletedCount = 0;
-      const errors: string[] = [];
-
-      // 1. Delete installment groups first
-      for (const instId of installmentIdsToDelete) {
-        const delInstRes = await fetch(`${baseUrl}/installments/${instId}`, {
-          method: 'DELETE',
-          headers
-        });
-
-        if (delInstRes.ok) {
-          deletedCount++;
-        } else if (delInstRes.status !== 404) {
-          // Fallback: fetch payments inside this installment and delete pending ones individually
-          let fallbackDeleted = false;
-          try {
-            const instPaysRes = await fetch(`${baseUrl}/payments?installment=${encodeURIComponent(instId)}&limit=100`, {
-              method: 'GET',
-              headers
-            });
-            if (instPaysRes.ok) {
-              const instPaysData = await instPaysRes.json();
-              if (Array.isArray(instPaysData.data)) {
-                for (const p of instPaysData.data) {
-                  if (!p.deleted && (p.status === 'PENDING' || p.status === 'OVERDUE')) {
-                    const delPay = await fetch(`${baseUrl}/payments/${p.id}`, { method: 'DELETE', headers });
-                    if (delPay.ok) {
-                      deletedCount++;
-                      fallbackDeleted = true;
-                    }
-                  }
-                }
-              }
-            }
-          } catch (e) {
-            console.warn('Fallback installment deletion failed:', e);
-          }
-
-          if (!fallbackDeleted) {
-            const errBody = await delInstRes.json().catch(() => ({}));
-            const msg = errBody?.errors?.[0]?.description || `Erro HTTP ${delInstRes.status} ao remover parcelamento ${instId}`;
-            errors.push(msg);
-          }
-        }
-      }
-
-      // 2. Delete individual payments (skipping any already removed by installment deletion)
-      for (const payId of paymentIdsToDelete) {
-        // Check if payment still exists and isn't already deleted
-        try {
-          const checkRes = await fetch(`${baseUrl}/payments/${payId}`, { method: 'GET', headers });
-          if (checkRes.status === 404) {
-            continue;
-          }
-          if (checkRes.ok) {
-            const payObj = await checkRes.json();
-            if (payObj.deleted || (payObj.status !== 'PENDING' && payObj.status !== 'OVERDUE')) {
-              continue;
-            }
-          }
-        } catch {
-          // Proceed to attempt delete anyway
-        }
-
-        const delPayRes = await fetch(`${baseUrl}/payments/${payId}`, {
-          method: 'DELETE',
-          headers
-        });
-
-        if (delPayRes.ok) {
-          deletedCount++;
-        } else if (delPayRes.status !== 404) {
-          const errBody = await delPayRes.json().catch(() => ({}));
-          const msg = errBody?.errors?.[0]?.description || `Erro HTTP ${delPayRes.status} ao remover cobrança ${payId}`;
-          errors.push(msg);
-        }
-      }
-
-      if (errors.length > 0 && deletedCount === 0) {
-        return { ok: false, error: errors[0] };
+        return {
+          ok: false,
+          error: data?.error || `Erro HTTP ${res.status} ao cancelar cobrança no Asaas`
+        };
       }
 
       return { ok: true };
     } catch (err: any) {
       console.error('Failed to cancel Asaas payment during order deletion:', err);
-      return { ok: false, error: err?.message || 'Erro de conexão com o Asaas' };
+      return { ok: false, error: err?.message || 'Erro de conexão com o backend' };
     }
   };
 

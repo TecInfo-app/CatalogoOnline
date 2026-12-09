@@ -5,9 +5,26 @@ import { doc, setDoc } from 'firebase/firestore';
 
 const getStorageKey = (email: string, key: string) => `vitrine_pay_${email}_${key}`;
 
+const sanitizeStoreProfile = (raw: any): StoreProfile => {
+  if (!raw || typeof raw !== 'object') return raw;
+  const cleaned = { ...raw };
+  delete cleaned.asaasApiKey;
+  delete cleaned.abacatePayApiKey;
+  delete cleaned.abacatePayWorkerUrl;
+  return cleaned as StoreProfile;
+};
+
 export const getStoreProfile = (email: string): StoreProfile => {
   const data = localStorage.getItem(getStorageKey(email, 'store_profile'));
-  if (data) return JSON.parse(data);
+  if (data) {
+    const parsed = JSON.parse(data);
+    if (parsed && (parsed.asaasApiKey || parsed.abacatePayApiKey || parsed.abacatePayWorkerUrl)) {
+      const cleaned = sanitizeStoreProfile(parsed);
+      localStorage.setItem(getStorageKey(email, 'store_profile'), JSON.stringify(cleaned));
+      return cleaned;
+    }
+    return parsed;
+  }
   const defaultProfile: StoreProfile = {
     name: 'iranildo',
     phone: '(81) 99971-2618',
@@ -22,7 +39,8 @@ export const getStoreProfile = (email: string): StoreProfile => {
 };
 
 export const saveStoreProfile = (email: string, profile: StoreProfile): void => {
-  localStorage.setItem(getStorageKey(email, 'store_profile'), JSON.stringify(profile));
+  const cleaned = sanitizeStoreProfile(profile);
+  localStorage.setItem(getStorageKey(email, 'store_profile'), JSON.stringify(cleaned));
 };
 
 
