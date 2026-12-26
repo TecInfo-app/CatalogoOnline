@@ -14,7 +14,13 @@ interface OrderFormProps {
 }
 
 export function OrderForm({ userEmail, orderToEdit, onSave, onCancel, onNavigate }: OrderFormProps) {
-  const storeProfile = useMemo(() => getStoreProfile(userEmail), [userEmail]);
+  const [storeProfile, setStoreProfile] = useState(() => getStoreProfile(userEmail));
+  useEffect(() => {
+    setStoreProfile(getStoreProfile(userEmail));
+    const handleSync = () => setStoreProfile(getStoreProfile(userEmail));
+    window.addEventListener('vitrine_pay_data_synced', handleSync);
+    return () => window.removeEventListener('vitrine_pay_data_synced', handleSync);
+  }, [userEmail]);
   const [searchTerm, setSearchTerm] = useState('');
   const [clientSearchTerm, setClientSearchTerm] = useState('');
   
@@ -512,6 +518,7 @@ export function OrderForm({ userEmail, orderToEdit, onSave, onCancel, onNavigate
 
   const [isGeneratingAsaas, setIsGeneratingAsaas] = useState(false);
   const [asaasStatusMsg, setAsaasStatusMsg] = useState('');
+  const [asaasErrorMsg, setAsaasErrorMsg] = useState<string | null>(null);
 
   const handleGenerateOrder = async () => {
     if (!selectedClient) {
@@ -534,19 +541,28 @@ export function OrderForm({ userEmail, orderToEdit, onSave, onCancel, onNavigate
     };
 
     if (hasBoletoInSplits) {
+      const currentStoreProfile = getStoreProfile(userEmail);
+      const isAsaasActive = Boolean(currentStoreProfile.asaasEnabled);
+      const activeEnvSlug = getAsaasEnvSlug(currentStoreProfile.asaasEnvironment);
+      const activeEnvLabel = activeEnvSlug === 'production' ? 'Produção' : 'Sandbox';
+
       setIsGeneratingAsaas(true);
-      setAsaasStatusMsg(storeProfile.asaasEnabled ? "Conectando ao servidor seguro..." : "Iniciando simulação do Asaas...");
+      setAsaasErrorMsg(null);
+      setAsaasStatusMsg(
+        isAsaasActive
+          ? `Conectando ao Asaas (${activeEnvLabel}) via servidor seguro...`
+          : "Iniciando simulação do Asaas..."
+      );
 
       try {
         const cleanCpfCnpj = selectedClient.cnpj ? selectedClient.cnpj.replace(/\D/g, '') : '';
         const valueToBill = boletoSplitAmount;
 
-        if (storeProfile.asaasEnabled) {
-          const envSlug = getAsaasEnvSlug(storeProfile.asaasEnvironment);
+        if (isAsaasActive) {
           const headers = await getBackendAuthHeaders(userEmail);
 
-          setAsaasStatusMsg(`Gerando cobrança segura (${installments}x) via backend...`);
-          const chargeRes = await fetch(`${BACKEND_WORKER_URL}/api/asaas/${envSlug}/charges`, {
+          setAsaasStatusMsg(`Gerando cobrança real em ${activeEnvLabel} (${installments}x) via backend...`);
+          const chargeRes = await fetch(`${BACKEND_WORKER_URL}/api/asaas/${activeEnvSlug}/charges`, {
             method: 'POST',
             headers,
             body: JSON.stringify({
@@ -572,19 +588,25 @@ export function OrderForm({ userEmail, orderToEdit, onSave, onCancel, onNavigate
             throw new Error(chargeData?.error || `Erro ao gerar cobrança no Asaas (${chargeRes.status})`);
           }
 
+          if (!chargeData.asaasUrl) {
+            throw new Error(
+              `O Asaas (${activeEnvLabel}) não retornou o link do boleto. Verifique sua conta e o Secret no Cloudflare Worker.`
+            );
+          }
+
           asaasData = {
             dueDate: dueDate,
             installments: installments,
             asaasPaymentId: chargeData.asaasPaymentId || '',
             asaasInstallmentId: chargeData.asaasInstallmentId || undefined,
             asaasPaymentIds: Array.isArray(chargeData.asaasPaymentIds) ? chargeData.asaasPaymentIds : undefined,
-            asaasUrl: chargeData.asaasUrl || `https://sandbox.asaas.com/simulado/fatura?id=${chargeData.asaasPaymentId || ''}`,
+            asaasUrl: chargeData.asaasUrl,
             asaasStatus: 'PENDING'
           };
 
           setAsaasStatusMsg("Cobrança gerada com sucesso!");
         } else {
-          // Simulated Asaas response
+          // Simulated Asaas response (only when Asaas integration is explicitly disabled in Settings)
           await new Promise(resolve => setTimeout(resolve, 1500));
           asaasData = {
             dueDate: dueDate,
@@ -599,17 +621,10 @@ export function OrderForm({ userEmail, orderToEdit, onSave, onCancel, onNavigate
         }
       } catch (err: any) {
         console.error("Asaas Payment Generation failed", err);
-        alert(`Não foi possível gerar a cobrança real no Asaas pelo servidor.\n\nDetalhe: ${err.message || 'Sem conexão com o backend'}\n\nO pedido será salvo normalmente com faturamento simulado para visualização.`);
-
-        asaasData = {
-          dueDate: dueDate,
-          installments: installments,
-          asaasPaymentId: `sim_${Math.random().toString(36).substr(2, 9)}`,
-          asaasInstallmentId: undefined,
-          asaasPaymentIds: undefined,
-          asaasUrl: `https://sandbox.asaas.com/simulado/fatura?id=${Math.floor(Math.random()*1000000)}&value=${boletoSplitAmount}&installments=${installments}&frequency=${billingFrequency}`,
-          asaasStatus: 'SIMULATED'
-        };
+        setAsaasErrorMsg(
+          `Não foi possível gerar o boleto no Asaas (${activeEnvLabel}).\n\nDetalhe: ${err.message || 'Sem conexão com o backend'}\n\nNenhum boleto simulado foi criado. Corrija o erro e tente gerar o pedido novamente.`
+        );
+        return;
       } finally {
         setIsGeneratingAsaas(false);
       }
@@ -660,6 +675,31 @@ export function OrderForm({ userEmail, orderToEdit, onSave, onCancel, onNavigate
             <h3 className="text-base font-black text-slate-800 uppercase tracking-wide">Integração Asaas</h3>
             <p className="text-sm text-slate-600 font-semibold">{asaasStatusMsg}</p>
             <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Aguarde, processando transação...</p>
+          </div>
+        </div>
+      )}
+
+      {asaasErrorMsg && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl p-6 max-w-md w-full space-y-4 shadow-2xl border border-red-100">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">
+                <Info size={20} />
+              </div>
+              <div className="space-y-1 flex-1">
+                <h3 className="text-sm font-black text-slate-800 uppercase tracking-wide">Erro ao gerar boleto Asaas</h3>
+                <p className="text-xs text-slate-600 font-medium whitespace-pre-line leading-relaxed">{asaasErrorMsg}</p>
+              </div>
+            </div>
+            <div className="flex justify-end pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setAsaasErrorMsg(null)}
+                className="px-5 py-2 bg-[#851b42] hover:bg-[#5e132e] text-white text-xs font-bold rounded-xl transition-colors cursor-pointer"
+              >
+                Entendi
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1138,13 +1178,24 @@ export function OrderForm({ userEmail, orderToEdit, onSave, onCancel, onNavigate
 
                     {paymentMethod === 'Boleto' && (
                       <div className="bg-blue-50/50 border border-blue-100/60 rounded-xl p-4 text-xs text-blue-800 space-y-2.5">
-                        <h5 className="font-bold uppercase tracking-wider text-[10px] text-blue-900">
-                          {storeProfile.asaasEnabled ? "💡 INTEGRAÇÃO ASAAS ATIVA" : "ℹ️ INFORMAÇÃO DA INTEGRAÇÃO"}
+                        <h5 className="font-bold uppercase tracking-wider text-[10px] text-blue-900 flex items-center justify-between gap-2 flex-wrap">
+                          <span>
+                            {storeProfile.asaasEnabled ? "💡 INTEGRAÇÃO ASAAS ATIVA" : "ℹ️ INFORMAÇÃO DA INTEGRAÇÃO"}
+                          </span>
+                          {storeProfile.asaasEnabled && (
+                            <span className={`px-2 py-0.5 rounded-full text-[9px] font-black ${
+                              getAsaasEnvSlug(storeProfile.asaasEnvironment) === 'production'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}>
+                              {getAsaasEnvSlug(storeProfile.asaasEnvironment) === 'production' ? 'PRODUÇÃO (REAL)' : 'SANDBOX (TESTES)'}
+                            </span>
+                          )}
                         </h5>
                         <p className="leading-relaxed text-slate-600 font-medium">
                           {storeProfile.asaasEnabled 
-                            ? `Ao confirmar este pedido, o sistema enviará os dados de ${selectedClient?.name || 'Cliente'} para o Asaas e gerará um parcelamento de ${installments}x de forma automatizada.`
-                            : "A API do Asaas não está configurada no painel de Configurações, então o sistema irá gerar uma fatura em modo de simulação inteligente para visualização e testes dos fluxos."
+                            ? `Ao confirmar este pedido, o sistema enviará os dados de ${selectedClient?.name || 'Cliente'} para o Asaas (${getAsaasEnvSlug(storeProfile.asaasEnvironment) === 'production' ? 'Produção' : 'Sandbox'}) e gerará um parcelamento de ${installments}x de forma automatizada.`
+                            : "A API do Asaas não está ativada no painel de Configurações, então o sistema irá gerar uma fatura em modo de simulação para visualização e testes dos fluxos."
                           }
                         </p>
                         <p className="leading-relaxed text-slate-500 font-medium">

@@ -1,8 +1,8 @@
 export async function processAndCompressImage(
   file: File,
-  maxSizeBytes: number = 800 * 1024, // ~800KB target max for Base64 string
-  maxWidth: number = 1000,
-  maxHeight: number = 1000
+  maxSizeBytes: number = 350 * 1024, // ~350KB target max for Base64 string
+  maxWidth: number = 800,
+  maxHeight: number = 800
 ): Promise<{ dataUrl: string; compressed: boolean; warning?: string }> {
   return new Promise((resolve, reject) => {
     // Basic file size sanity check before reading

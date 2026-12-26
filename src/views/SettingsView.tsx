@@ -73,13 +73,19 @@ export function SettingsView({ userEmail }: SettingsViewProps) {
   };
 
   useEffect(() => {
-    const data = getStoreProfile(userEmail);
-    setProfile({
-      ...data,
-      asaasEnabled: data.asaasEnabled || false,
-      asaasEnvironment: data.asaasEnvironment || 'sandbox'
-    });
+    const loadProfile = () => {
+      const data = getStoreProfile(userEmail);
+      setProfile({
+        ...data,
+        asaasEnabled: data.asaasEnabled || false,
+        asaasEnvironment: data.asaasEnvironment || 'sandbox'
+      });
+    };
+    loadProfile();
     refreshStoreSecretsStatus();
+
+    window.addEventListener('vitrine_pay_data_synced', loadProfile);
+    return () => window.removeEventListener('vitrine_pay_data_synced', loadProfile);
   }, [userEmail]);
 
   const handleCopySecretName = async (fieldKey: string, value: string) => {
@@ -116,6 +122,7 @@ export function SettingsView({ userEmail }: SettingsViewProps) {
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     saveStoreProfile(userEmail, profile);
+    refreshStoreSecretsStatus();
     setSavedSuccess(true);
     setTimeout(() => setSavedSuccess(false), 3000);
   };

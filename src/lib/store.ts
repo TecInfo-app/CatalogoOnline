@@ -17,13 +17,19 @@ const sanitizeStoreProfile = (raw: any): StoreProfile => {
 export const getStoreProfile = (email: string): StoreProfile => {
   const data = localStorage.getItem(getStorageKey(email, 'store_profile'));
   if (data) {
-    const parsed = JSON.parse(data);
-    if (parsed && (parsed.asaasApiKey || parsed.abacatePayApiKey || parsed.abacatePayWorkerUrl)) {
-      const cleaned = sanitizeStoreProfile(parsed);
-      localStorage.setItem(getStorageKey(email, 'store_profile'), JSON.stringify(cleaned));
-      return cleaned;
+    try {
+      const parsed = JSON.parse(data);
+      if (parsed && typeof parsed === 'object') {
+        if (parsed.asaasApiKey || parsed.abacatePayApiKey || parsed.abacatePayWorkerUrl) {
+          const cleaned = sanitizeStoreProfile(parsed);
+          localStorage.setItem(getStorageKey(email, 'store_profile'), JSON.stringify(cleaned));
+          return cleaned;
+        }
+        return parsed;
+      }
+    } catch {
+      // Fallback to default if corrupted
     }
-    return parsed;
   }
   const defaultProfile: StoreProfile = {
     name: 'iranildo',
@@ -41,12 +47,19 @@ export const getStoreProfile = (email: string): StoreProfile => {
 export const saveStoreProfile = (email: string, profile: StoreProfile): void => {
   const cleaned = sanitizeStoreProfile(profile);
   localStorage.setItem(getStorageKey(email, 'store_profile'), JSON.stringify(cleaned));
+  window.dispatchEvent(new Event('vitrine_pay_data_synced'));
 };
 
 
 export const getProducts = (email: string): Product[] => {
   const data = localStorage.getItem(getStorageKey(email, 'products'));
-  if (data) return JSON.parse(data);
+  if (data) {
+    try {
+      return JSON.parse(data);
+    } catch {
+      // Fallback below
+    }
+  }
   // Initialize with some default catalog for everyone
   localStorage.setItem(getStorageKey(email, 'products'), JSON.stringify(initialProducts));
   return initialProducts;
@@ -58,7 +71,13 @@ export const saveProducts = (email: string, products: Product[]): void => {
 
 export const getCoupons = (email: string): Coupon[] => {
   const data = localStorage.getItem(getStorageKey(email, 'coupons'));
-  if (data) return JSON.parse(data);
+  if (data) {
+    try {
+      return JSON.parse(data);
+    } catch {
+      // Fallback below
+    }
+  }
   
   // Seed initial promotions
   const initialCoupons: Coupon[] = [

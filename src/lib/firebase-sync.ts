@@ -1,6 +1,7 @@
 import { db, auth } from './firebase';
 import { doc, getDoc, setDoc, onSnapshot, collection, getDocs, deleteDoc } from 'firebase/firestore';
 import { Order, Client, Product } from '../types';
+import { pruneHeavyLocalStorage, registerStorageWriteListener } from './safe-storage';
 
 const KNOWN_KEYS = ['store_profile', 'products', 'coupons', 'clients', 'orders', 'product_categories', 'sellers', 'agenda_items', 'planned_routes'];
 
@@ -31,6 +32,8 @@ export const loadStoreData = async (email: string, onlyPublic: boolean = false) 
     console.error("loadStoreData was aborted due to an invalid or unauthenticated store owner email:", email);
     return;
   }
+
+  pruneHeavyLocalStorage(normEmail);
 
   isSyncingFromFirebase = true;
   try {
@@ -139,6 +142,7 @@ export const loadStoreData = async (email: string, onlyPublic: boolean = false) 
     }
   } finally {
     isSyncingFromFirebase = false;
+    window.dispatchEvent(new Event('vitrine_pay_data_synced'));
   }
 
   // If we only requested public data (or were restricted to it), skip the queue merging
@@ -401,17 +405,13 @@ export const getEmailBySlug = async (slug: string): Promise<string | null> => {
   return null;
 };
 
-let isPatched = false;
+let isSyncListenerRegistered = false;
 
 export const patchLocalStorage = () => {
-  if (isPatched) return;
-  isPatched = true;
+  if (isSyncListenerRegistered) return;
+  isSyncListenerRegistered = true;
 
-  const originalSetItem = localStorage.setItem;
-
-  localStorage.setItem = function(key: string, value: string) {
-    originalSetItem.apply(this, [key, value]);
-    
+  registerStorageWriteListener((key: string, value: string) => {
     if (isSyncingFromFirebase) return;
 
     if (key.startsWith('vitrine_pay_')) {
@@ -470,7 +470,7 @@ export const patchLocalStorage = () => {
         }
       }
     }
-  };
+  });
 };
 
 patchLocalStorage();
